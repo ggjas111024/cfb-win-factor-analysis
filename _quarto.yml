@@ -1,0 +1,13 @@
+project:
+  type: website
+  output-dir: _site
+  render:
+    - index.qmd
+  resources:
+    - data/curated_games.csv
+
+website:
+  title: "College Football Win Factors"
+  search: false
+
+format: html

@@ -1,0 +1,193 @@
+---
+title: "What factors most determine who will win a college football game?"
+jupyter: python3
+execute:
+  echo: false
+---
+
+## Data
+
+I used completed games between FBS teams from the 2022–2026 seasons. I matched final scores from the games endpoint with team box scores from the team stats endpoint. [CollegeFootballData API](https://api.collegefootballdata.com/api/games)
+
+The Python package calculates each team's season averages using only games played on earlier dates that season. The averages reset each season. I kept matchups where both teams had at least one earlier game with usable stats. [Download the curated dataset](data/curated_games.csv)
+
+```{python}
+import csv
+from statistics import mean
+
+import matplotlib.pyplot as plt
+
+with open("data/curated_games.csv", newline="") as file:
+    games = list(csv.DictReader(file))
+
+factors = [
+    ("Average point margin", "point_margin", 1),
+    ("Offensive yards per play", "yards_per_play", 1),
+    ("Third-down conversion rate", "third_down_rate", 1),
+    ("Yards allowed per play", "yards_allowed_per_play", -1),
+    ("Average turnover margin", "turnover_margin", 1),
+]
+
+
+def pick_accuracy(matchups, stat, direction):
+    correct_picks = []
+    for game in matchups:
+        home = float(game[f"home_avg_{stat}"])
+        away = float(game[f"away_avg_{stat}"])
+        pick_home = direction * (home - away) >= 0
+        correct_picks.append(pick_home == int(game["home_win"]))
+    return mean(correct_picks)
+
+
+def home_win_rate(matchups):
+    return mean(int(game["home_win"]) for game in matchups)
+
+
+print(f"Games analyzed: {len(games):,}")
+```
+
+## Analysis
+
+For each factor, I picked the team with the better season average entering the game. Lower was better for yards allowed per play. Ties went to the listed home team. For comparison, I also checked how often picking the listed home team was correct.
+
+```{python}
+#| echo: true
+results = sorted(
+    [(label, pick_accuracy(games, stat, direction)) for label, stat, direction in factors],
+    key=lambda result: result[1],
+)
+baseline = home_win_rate(games)
+print(f"Always pick the listed home team: {baseline:.1%}")
+for label, accuracy in reversed(results):
+    print(f"{label}: {accuracy:.1%}")
+```
+
+```{python}
+#| echo: true
+from matplotlib.ticker import PercentFormatter
+
+labels, accuracies = zip(*results)
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.barh(labels, accuracies)
+ax.axvline(baseline, color="black", linestyle="--", label="Home-team baseline")
+ax.set(xlim=(0, 1), xlabel="Percentage of winners picked correctly")
+ax.xaxis.set_major_formatter(PercentFormatter(xmax=1))
+ax.legend(loc="lower right", bbox_to_anchor=(1, 1), frameon=False)
+fig.tight_layout()
+plt.show()
+```
+
+### How much does the scoring margin gap matter?
+
+I subtracted the away team's average scoring margin from the home team's and grouped games by that gap. As the gap shifted in the home team's favor, the home win rate rose. The listed home team won more often even when the teams' averages were close.
+
+```{python}
+#| echo: true
+gaps = [
+    float(game["home_avg_point_margin"]) - float(game["away_avg_point_margin"])
+    for game in games
+]
+edges = [float("-inf"), -10, -3, 3, 10, float("inf")]
+labels = ["< −10", "−10 to < −3", "−3 to < +3", "+3 to < +10", "≥ +10"]
+win_rates = []
+
+for label, low, high in zip(labels, edges, edges[1:]):
+    group = [game for game, gap in zip(games, gaps) if low <= gap < high]
+    win_rate = home_win_rate(group)
+    win_rates.append(win_rate)
+    print(f"{label}: {win_rate:.1%} home wins ({len(group):,} games)")
+
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.bar(labels, win_rates)
+ax.axhline(0.5, color="gray", linestyle="--")
+ax.set(
+    ylim=(0, 1),
+    xlabel="Home minus away average scoring margin (points per game)",
+    ylabel="Home win rate",
+)
+ax.yaxis.set_major_formatter(PercentFormatter(xmax=1))
+fig.tight_layout()
+plt.show()
+```
+
+### Results by season
+
+Picking by average scoring margin beat picking by offensive yards per play or always picking the home team in every season in the sample.
+
+```{python}
+#| echo: true
+seasons = sorted({game["season"] for game in games})
+games_by_season = [
+    [game for game in games if game["season"] == season]
+    for season in seasons
+]
+
+fig, ax = plt.subplots(figsize=(7, 3))
+for label, stat in [
+    ("Average point margin", "point_margin"),
+    ("Offensive yards per play", "yards_per_play"),
+]:
+    accuracy = [pick_accuracy(group, stat, 1) for group in games_by_season]
+    ax.plot(seasons, accuracy, marker="o", label=label)
+
+ax.plot(
+    seasons,
+    [home_win_rate(group) for group in games_by_season],
+    color="gray",
+    linestyle="--",
+    label="Home-team baseline",
+)
+ax.set(ylim=(0.5, 0.75), xlabel="Season", ylabel="Correct picks")
+ax.yaxis.set_major_formatter(PercentFormatter(xmax=1))
+ax.legend(loc="lower left", bbox_to_anchor=(0, 1), frameon=False, fontsize="small")
+fig.tight_layout()
+plt.show()
+```
+
+::: {.panel-tabset}
+
+```{python}
+#| output: asis
+for season, season_games in zip(seasons, games_by_season):
+    print(f"#### {season}\n\n```text")
+    print(f"Games analyzed: {len(season_games):,}")
+    print(f"Always pick the listed home team: {home_win_rate(season_games):.1%}")
+    for label, stat, direction in factors:
+        print(f"{label}: {pick_accuracy(season_games, stat, direction):.1%}")
+    print("```\n")
+```
+
+:::
+
+## How often did the betting favorite win?
+
+I matched historical point spreads to the same games by game ID. I used the median of the individual sportsbook spreads for each game and left out the aggregate feeds. A negative spread favors the home team. A positive spread favors the away team. Games with no spread or a pick'em were left out of this comparison. [CollegeFootballData betting lines](https://api.collegefootballdata.com/api/betting)
+
+The favorite only had to win the game. I compared it with the earlier picks using the same games.
+
+```{python}
+#| echo: true
+games_with_spread = [game for game in games if game.get("market_home_spread")]
+market_games = [
+    game for game in games_with_spread if float(game["market_home_spread"]) != 0
+]
+print(f"Games with a favorite: {len(market_games):,}")
+print(f"Games without a line: {len(games) - len(games_with_spread):,}")
+print(f"Pick'em games: {len(games_with_spread) - len(market_games):,}")
+
+if market_games:
+    favorite_wins = sum(
+        (float(game["market_home_spread"]) < 0) == (int(game["home_win"]) == 1)
+        for game in market_games
+    )
+    print(f"Spread favorite: {favorite_wins:,} wins ({favorite_wins / len(market_games):.1%})")
+    print(f"Average point margin: {pick_accuracy(market_games, 'point_margin', 1):.1%}")
+    print(f"Offensive yards per play: {pick_accuracy(market_games, 'yards_per_play', 1):.1%}")
+    print(f"Listed home team: {home_win_rate(market_games):.1%}")
+```
+
+## Conclusion
+
+Average scoring margin was the best season-average factor I tested, followed by offensive yards per play. Turnover margin performed about as well as the home-team baseline. The betting favorite picked more winners than either of the top season-average factors on the same games.
+
+These results show associations. Scoring margin reflects past opponents as well as team strength, and early-season averages come from fewer games. The sample covers FBS matchups only, and the 2026 season was incomplete when the data was downloaded.
